@@ -4,8 +4,8 @@
 
 This document covers six read-only endpoints, all returning JSON or CSV:
 
-- **Replenishment SKU-wise report:** the Replenishment page's **"Download SKU-wise"** report, with the same 97 columns and one row per order line.
-- **Replenishment Order-wise report:** the Replenishment page's **"Download Order-wise"** report, with 99 columns and one row per order.
+- **Replenishment SKU-wise report:** the Replenishment page's **"Download SKU-wise"** report (97 columns) plus 17 order milestone columns, 114 columns in all, with one row per order line.
+- **Replenishment Order-wise report:** the Replenishment page's **"Download Order-wise"** report (99 columns) plus 17 order milestone columns, 116 columns in all, with one row per order.
 - **Consolidated inventory:** current stock per casepack SKU per warehouse, as on the Stock → Consolidated Inventory page.
 - **RTO report:** every Return Inward with its crates and the Inventory POs raised from each crate (one row per Return Inward x crate x PO), or, with `view=pendancy`, the RTO Pendancy page's data (returned goods not back in stock yet).
 - **Inbound report:** everything coming into the warehouses, with one row per inbound line (PO or STN x SKU): vendor purchase orders, and transfers between Kleenest's own warehouses, with live status and quantities.
@@ -14,6 +14,12 @@ This document covers six read-only endpoints, all returning JSON or CSV:
 > This API runs on the Kleenest FilFlo deployment. Its base URL, keys and limits are separate from the general [FilFlo External API](./external-api.md).
 
 Live docs (same content, always matches the deployed version): https://backend.kleenest.filflo.in/api/v1/external/docs
+
+> **What changed (Dec 2026)**
+> - **Fixed:** unit quantities and GRN percentages for case-pack orders. Order quantities are already stored in units, but the API multiplied them by the case size again (e.g. 197 of 198 units received showed 18.98% instead of 99.49%). "(in Units)" columns now equal the plain quantity columns, and every "% (Qty)" compares units with units. Column names and positions are unchanged.
+> - **Added:** 17 columns at the end of the SKU-wise and Order-wise reports (existing columns keep their positions): Dispatched vs GRN, GRN, Delivered Marked, RTO initiated / received / reason, Unfulfilled date / reason, Parent PO Number and Last Updated. See [Order milestone columns](#order-milestone-columns).
+> - **Added:** `date_field=updatedAt` (pull only orders that changed) and `date_field=grnDate`; `include=status_history` returns every status change of each order (JSON only).
+> - **Changed:** the RTO report covers at most **90 days** per request (was 93).
 
 ---
 
@@ -78,7 +84,7 @@ Requires scope: `replenishment_sku_report`
 |---|---|---|
 | `from` | **yes** | Start date, `YYYY-MM-DD`. IST calendar day, inclusive. |
 | `to` | **yes** | End date, `YYYY-MM-DD`. IST calendar day, inclusive. The range can cover at most **93 days**. |
-| `date_field` | optional | Which date `from`/`to` filter on. Default `createdAt` (punch date). One of `createdAt`, `actualDispatchDate`, `invoiceDate`, `approvedDate`, `scheduledDispatchDate`, `appointmentDate`. |
+| `date_field` | optional | Which date `from`/`to` filter on. Default `createdAt` (punch date). One of `createdAt`, `actualDispatchDate`, `invoiceDate`, `approvedDate`, `scheduledDispatchDate`, `appointmentDate`, `updatedAt` (last time the order changed, see [Pulling only changed orders](#pulling-only-changed-orders)), `grnDate` (date the GRN was entered). |
 | `location` | optional | Warehouse, as shown in FilFlo (lowercase). One value or comma-separated. |
 | `status` | optional | Order status. One value or comma-separated. See [Status Values](#status-values). Default: all statuses. |
 | `order_type` | optional | Channel, exactly as stored, e.g. `Blinkit`, `Zepto`, `Swiggy`, `Modern-Trade`, `General-Trade`. |
@@ -86,6 +92,7 @@ Requires scope: `replenishment_sku_report`
 | `page` | optional | Page number, from 1. Default `1`. |
 | `page_size` | optional | Orders per page, 1 to 100. Default `100`. |
 | `format` | optional | `json` (default) or `csv`. |
+| `include` | optional | `status_history` (JSON only): adds `status_history`, every status change of each order on the page, keyed by PO Number. See [Status history](#status-history). |
 
 #### Example — JSON
 
@@ -213,7 +220,32 @@ async function fetchReport(from, to, filters = {}) {
 
 For periods longer than 93 days, split them into several ranges and call each one in turn.
 
-The replenishment report's 97 columns are listed in the [Column Dictionary](#column-dictionary) at the end of this document.
+#### Pulling only changed orders
+
+Use `date_field=updatedAt` to get only the orders that changed (any edit or status change) in the range, instead of re-reading whole months. Set `to` to today and start `from` at the day of your previous run: pages are sorted by order, not by `updatedAt`, so an order edited while you page through the results could otherwise push another one out of the range.
+
+```bash
+curl -H "X-API-Key: $KLEENEST_API_KEY" \
+  "https://backend.kleenest.filflo.in/api/v1/external/replenishment-order-report?from=2026-12-08&to=2026-12-09&date_field=updatedAt"
+```
+
+#### Status history
+
+With `include=status_history` (JSON only), the response also has `status_history`: every status change of each order on the page, keyed by PO Number. Times are IST.
+
+```json
+"status_history": {
+  "4100123456": [
+    { "from": null, "to": "open", "at": "2026-10-02 11:42:10", "source": "integration", "note": null },
+    { "from": "in_transit", "to": "delivered", "at": "2026-10-05 16:49:16", "source": "manual", "note": null },
+    { "from": "delivered", "to": "grn_entered", "at": "2026-10-07 12:04:22", "source": "csv", "note": null }
+  ]
+}
+```
+
+`source` says how the change was made (`manual`, `csv`, `integration`, `bulk`, `system`, ...). `note` holds the reason entered with the change, if any (e.g. the return info when an order is moved to RTO initiated). Orders created before status history was recorded have a shorter history.
+
+The SKU-wise report's 114 columns are listed in the [Column Dictionary](#column-dictionary) at the end of this document.
 
 ### 2) Get Replenishment Order-wise Report
 
@@ -225,7 +257,7 @@ Requires scope: `replenishment_sku_report` (the same scope as the SKU-wise repor
 
 #### Query parameters
 
-The same as the [SKU-wise report](#1-get-replenishment-sku-wise-report): `from`, `to` (at most **93 days**), `date_field`, `location`, `status`, `order_type`, `po_type`, `page`, `page_size` (orders per page, 1 to 100) and `format`. The `status` filter takes the same [Status Values](#status-values).
+The same as the [SKU-wise report](#1-get-replenishment-sku-wise-report): `from`, `to` (at most **93 days**), `date_field` (including `updatedAt` and `grnDate`), `location`, `status`, `order_type`, `po_type`, `page`, `page_size` (orders per page, 1 to 100), `format` and `include=status_history`. The `status` filter takes the same [Status Values](#status-values).
 
 #### Example — JSON
 
@@ -290,7 +322,7 @@ curl -s \
       "Order Status": "invoiced",
       "Distinct Sku - Ordered": 5,
       "Qty ordered (case units)": 120,
-      "Qty ordered (in units)": 1440,
+      "Qty ordered (in units)": 120,
       "Qty Fulfilled / Dispatched (case units)": 108,
       "Ordered vs Fulfilled % (Qty)": "90.00%",
       "Channel": null,
@@ -348,7 +380,8 @@ The JavaScript example above works the same way: change `URL` to `.../replenishm
 Cell values match the Replenishment page's Order-wise download, including:
 
 - `Channel`, `Account Managers` and `Tracking Link` are always empty.
-- `Qty GRN (in units)` is the plain sum of GRN quantities (same value as `GRN Qty`, not multiplied by case size). The GRN percent and shortfall columns use that value.
+- `Qty GRN (in units)` is the plain sum of GRN quantities (same value as `GRN Qty`). Order quantities are already in units, so "(case units)" and "(in units)" columns hold the same totals and the GRN percent and shortfall columns compare units with units.
+- The 17 [order milestone columns](#order-milestone-columns) at the end are not in the page download.
 - `EDD Date` / `EDD Time` repeat the delivery date and time.
 - `State/Zone` and `City` repeat the billing state and city.
 
@@ -367,7 +400,7 @@ Columns that hold the same value as a SKU-wise column use the SKU-wise name, so 
 - `Total Invoice Amount With Tax` is empty (not `"N/A"` as in SKU-wise) when the order has no e-invoice, like the page download.
 - `Total Weight (kg)` keeps its own name because it is the whole order's weight, while the SKU-wise `Weight` is per line.
 
-The Order-wise report's 99 columns are listed in the [Order-wise Column Dictionary](#order-wise-column-dictionary) at the end of this document.
+The Order-wise report's 116 columns are listed in the [Order-wise Column Dictionary](#order-wise-column-dictionary) at the end of this document.
 
 ### 3) Get Consolidated Inventory
 
@@ -475,7 +508,7 @@ Requires scope: `rto_report`
 |-----------|-------|----------|-------------|
 | `view` | both | No | `rto` (default) or `pendancy`. |
 | `from` | both | `rto`: **Yes**. `pendancy`: No | Start date, `YYYY-MM-DD`, IST calendar day, inclusive. In the pendancy view pass both `from` and `to` or neither (default: all time). |
-| `to` | both | `rto`: **Yes**. `pendancy`: No | End date, `YYYY-MM-DD`, IST calendar day, inclusive. At most **93 days** after `from`. |
+| `to` | both | `rto`: **Yes**. `pendancy`: No | End date, `YYYY-MM-DD`, IST calendar day, inclusive. The range can cover at most **90 days** (`from` and `to` included). |
 | `date_field` | `rto` | No | Which Return Inward date `from`/`to` filter on: `createdAt` (default), `rto_pickup_date` or `rto_delivery_date`. In the pendancy view the dates filter on `Received On` (the crate's inward date; short rows: the last inward). |
 | `location` | both | No | Warehouse. One value or comma-separated: `gurgaon losung`, `gurgaon sevenseas`, `mumbai zippee`, `bangalore quiklee`, `chennai quiklee`, `hyderabad quiklee`, `jwl_gurgaon`, `jwl_bangalore`. Default: all. |
 | `status` | `rto` | No | Return Inward status. One value or comma-separated: `pending`, `rto_in_transit`, `partially_received`, `received`, `not_received`, `cancelled`. Default: all. |
@@ -859,9 +892,17 @@ Errors are returned as JSON:
 - Use a separate key per team or tool, so one can be revoked without affecting the others.
 - If a key is exposed, ask FilFlo to rotate it.
 
+## Time Zones
+
+Every date and time column is India time (IST).
+
+- **Punch Date / Time** is when the order was created in FilFlo.
+- **PO Date / Time** is as received from the channel. ARIPL and FK Minutes send only a PO date, so their PO Time is `00:00:00`. Zepto PO times of orders created before the Dec 2026 update read 5h 30m late; newer orders are correct (older ones are not changed).
+- **Delivery Time** is always empty: only the delivery date is entered. Use **Delivered Marked Date / Time** for dispatch-to-delivery hours.
+
 ## Column Dictionary
 
-Replenishment SKU-wise report columns. They appear in this order in both JSON (`columns`) and CSV (header row). Quantities without "(in Units)" are in cases. Dates are `DD-Mon-YYYY` and times `HH:mm:ss`, in IST.
+Replenishment SKU-wise report columns. They appear in this order in both JSON (`columns`) and CSV (header row). Order quantities are in units, so the "(in Units)" columns hold the same values as the plain quantity columns. Columns 98-114 are the [order milestone columns](#order-milestone-columns). Dates are `DD-Mon-YYYY` and times `HH:mm:ss`, in IST.
 
 | # | Column | Meaning |
 |---|---|---|
@@ -869,7 +910,7 @@ Replenishment SKU-wise report columns. They appear in this order in both JSON (`
 | 2 | Invoice Number | Tax invoice / delivery note number. Blank until invoiced. |
 | 3 | LR Number | Lorry receipt / AWB number. |
 | 4 | GRN Qty | Quantity received by the customer, as recorded at GRN. |
-| 5 | Invoice Qty | Invoiced quantity, in cases. |
+| 5 | Invoice Qty | Invoiced quantity, in units. |
 | 6 | Box Count | Boxes outwarded for this SKU on this order. |
 | 7 | Weight | Total weight (kg) of the boxes outwarded for this SKU. |
 | 8 | WH | Fulfilment warehouse. |
@@ -878,7 +919,7 @@ Replenishment SKU-wise report columns. They appear in this order in both JSON (`
 | 11 | Bill from Address | Seller address on the e-invoice. |
 | 12 | Dispatch from Address | Dispatch address on the e-invoice (same as the seller address today). |
 | 13 | PO Date | PO date as received from the customer. |
-| 14 | PO Time | PO time as received from the customer. |
+| 14 | PO Time | PO time as received from the customer, IST. See [Time Zones](#time-zones). |
 | 15 | PO Expiry Date | PO expiry date. |
 | 16 | PO Expiry Time | PO expiry time. |
 | 17 | Punch Date | Date the order was created in FilFlo. |
@@ -897,7 +938,7 @@ Replenishment SKU-wise report columns. They appear in this order in both JSON (`
 | 30 | Dispatch Date | Actual dispatch date. |
 | 31 | Dispatch Time | Actual dispatch time. |
 | 32 | Delivery Date | Delivery date. |
-| 33 | Delivery Time | Delivery time. |
+| 33 | Delivery Time | Always empty: only the delivery date is entered. See Delivered Marked Date / Time. |
 | 34 | Voucher Type | "Tax Invoice" or "Delivery Note". |
 | 35 | IRN Number | E-invoice IRN, or "N/A". |
 | 36 | IRN Date | IRN date (reported as the invoice date). |
@@ -927,13 +968,13 @@ Replenishment SKU-wise report columns. They appear in this order in both JSON (`
 | 60 | Invoice Status | "Invoiced", "Not Invoiced" or "Invoice Cancelled". |
 | 61 | SKU Code | SKU code. |
 | 62 | SKU Name | SKU name. |
-| 63 | Order Qty | Ordered quantity, in cases. |
-| 64 | Approved Qty | Approved quantity, in cases. |
-| 65 | Fulfilled/Dispatched Qty | Fulfilled / dispatched quantity, in cases. |
-| 66 | Order Qty (in Units) | Ordered quantity x case size. |
-| 67 | Approved Qty (in Units) | Approved quantity x case size. |
-| 68 | Fulfilled/Dispatched Qty (in Units) | Fulfilled quantity x case size. |
-| 69 | GRN Qty (in Units) | Same value as GRN Qty (not multiplied by case size). |
+| 63 | Order Qty | Ordered quantity, in units. |
+| 64 | Approved Qty | Approved quantity, in units. |
+| 65 | Fulfilled/Dispatched Qty | Fulfilled / dispatched quantity, in units. |
+| 66 | Order Qty (in Units) | Ordered quantity in units (same as Order Qty). |
+| 67 | Approved Qty (in Units) | Approved quantity in units (same as Approved Qty). |
+| 68 | Fulfilled/Dispatched Qty (in Units) | Fulfilled quantity in units (same as Fulfilled/Dispatched Qty). |
+| 69 | GRN Qty (in Units) | Same value as GRN Qty. |
 | 70 | Approval Remarks | Why the approved quantity differs from the order. |
 | 71 | WH/Fulfillment Remarks | Why the fulfilled quantity differs from the approved quantity. |
 | 72 | GRN Remarks | Why the GRN quantity differs from the fulfilled quantity. |
@@ -962,10 +1003,27 @@ Replenishment SKU-wise report columns. They appear in this order in both JSON (`
 | 95 | Proof of GRN | GRN copy file URL. |
 | 96 | Has Proof of Dispatch | "True" if a proof of dispatch is attached. |
 | 97 | Proof of Dispatch | Proof of dispatch file URL. |
+| 98 | Dispatched vs GRN Qty | This line's fulfilled minus GRN quantity. Only once GRN is done (`grn_entered` / `grn_mismatch`) and the line has a GRN quantity, otherwise empty. |
+| 99 | Dispatched vs GRN % | This line's GRN / fulfilled quantity, as a percent. Same conditions as Dispatched vs GRN Qty. |
+| 100 | GRN Date | Date the GRN was entered in FilFlo. |
+| 101 | GRN Time | Time the GRN was entered in FilFlo. |
+| 102 | Delivered Marked Date | Date the order was marked Delivered in FilFlo (or, if GRN was entered first, the GRN date). |
+| 103 | Delivered Marked Time | Time the order was marked Delivered in FilFlo. Use this for dispatch-to-delivery hours. |
+| 104 | RTO Initiated Date | Date the order was moved to RTO initiated. |
+| 105 | RTO Initiated Time | Time the order was moved to RTO initiated. |
+| 106 | RTO Received Date | Date the RTO came back to the warehouse (the date entered, or when it was marked received). |
+| 107 | RTO Received Time | Time the RTO was marked received. `00:00:00` when only a date was entered. |
+| 108 | RTO Reason | Return info entered when the order was moved to RTO initiated. |
+| 109 | Unfulfilled Date | Date the order was marked unfulfilled. |
+| 110 | Unfulfilled Time | Time the order was marked unfulfilled. |
+| 111 | Unfulfilled Reason | Reason entered when the order was marked unfulfilled. |
+| 112 | Parent PO Number | For a shortfall follow-up order (PO number containing `__SHORT__`), the original PO number. Empty for other orders. |
+| 113 | Last Updated Date | Date the order last changed in FilFlo. |
+| 114 | Last Updated Time | Time the order last changed in FilFlo. |
 
 ## Order-wise Column Dictionary
 
-Replenishment Order-wise report columns. They appear in this order in both JSON (`columns`) and CSV (header row). "(case units)" columns are in cases; "(in units)" columns multiply each SKU's cases by its case size. Percent columns are "N/A" when the denominator is 0. Dates are `DD-Mon-YYYY` and times `HH:mm:ss`, in IST.
+Replenishment Order-wise report columns. They appear in this order in both JSON (`columns`) and CSV (header row). Order quantities are in units, so "(case units)" and "(in units)" columns hold the same totals (the headers keep their old names). Columns 100-116 are the [order milestone columns](#order-milestone-columns). Percent columns are "N/A" when the denominator is 0. Dates are `DD-Mon-YYYY` and times `HH:mm:ss`, in IST.
 
 | # | Column | Meaning |
 |---|---|---|
@@ -973,7 +1031,7 @@ Replenishment Order-wise report columns. They appear in this order in both JSON 
 | 2 | Invoice Number | Tax invoice / delivery note number. Blank until invoiced. |
 | 3 | LR Number | Lorry receipt / AWB number. |
 | 4 | GRN Qty | Total GRN quantity across all SKUs of the order, as recorded at GRN. |
-| 5 | Invoice Qty | Total invoiced (fulfilled) quantity across all SKUs, in cases. |
+| 5 | Invoice Qty | Total invoiced (fulfilled) quantity across all SKUs, in units. |
 | 6 | Box Count | Boxes outwarded for the order. |
 | 7 | Total Weight (kg) | Total weight (kg) of the boxes outwarded for the order, 2 decimals. |
 | 8 | WH | Fulfilment warehouse. |
@@ -982,7 +1040,7 @@ Replenishment Order-wise report columns. They appear in this order in both JSON 
 | 11 | Bill from Address | Seller address on the e-invoice. |
 | 12 | Dispatch from Address | Dispatch address on the e-invoice (same as the seller address today). |
 | 13 | PO Date | PO date as received from the customer. |
-| 14 | PO Time | PO time as received from the customer. |
+| 14 | PO Time | PO time as received from the customer, IST. See [Time Zones](#time-zones). |
 | 15 | Appointment Date | Delivery appointment date at the customer. |
 | 16 | Appointment Time | Delivery appointment time at the customer. |
 | 17 | Appointment ID | Customer appointment reference. |
@@ -1001,7 +1059,7 @@ Replenishment Order-wise report columns. They appear in this order in both JSON 
 | 30 | Dispatch Date | Actual dispatch date. |
 | 31 | Dispatch Time | Actual dispatch time. |
 | 32 | Delivery Date | Delivery date. |
-| 33 | Delivery Time | Delivery time. |
+| 33 | Delivery Time | Always empty: only the delivery date is entered. See Delivered Marked Date / Time. |
 | 34 | Voucher Type | "Tax Invoice" or "Delivery Note". |
 | 35 | Order Status | Order status, e.g. open, approved, picked, invoiced, in_transit, delivered, grn_entered, cancelled. |
 | 36 | Invoice Status | "Invoiced", "Not Invoiced" or "Invoice Cancelled". |
@@ -1025,16 +1083,16 @@ Replenishment Order-wise report columns. They appear in this order in both JSON 
 | 54 | City | Billing city (same as Bill To City). |
 | 55 | Account Managers | Always empty (kept so the columns match the page download). |
 | 56 | Distinct Sku - Ordered | Number of SKUs on the order. |
-| 57 | Qty ordered (case units) | Total ordered quantity, in cases. |
-| 58 | Qty ordered (in units) | Total ordered quantity, each SKU's cases x its case size. |
+| 57 | Qty ordered (case units) | Total ordered quantity, in units (the header keeps its old name). |
+| 58 | Qty ordered (in units) | Total ordered quantity in units. |
 | 59 | Distinct Sku - Approved | Number of SKUs with an approved quantity above 0. |
-| 60 | Qty Approved (case units) | Total approved quantity, in cases. |
-| 61 | Qty Approved (in units) | Total approved quantity, each SKU's cases x its case size. |
+| 60 | Qty Approved (case units) | Total approved quantity, in units (the header keeps its old name). |
+| 61 | Qty Approved (in units) | Total approved quantity in units. |
 | 62 | Distinct Sku - Fulfilled/ Dispatched | Number of SKUs with a fulfilled quantity above 0. |
-| 63 | Qty Fulfilled / Dispatched (case units) | Total fulfilled / dispatched quantity, in cases. |
-| 64 | Qty Fulfilled / Dispatched (in units) | Total fulfilled / dispatched quantity, each SKU's cases x its case size. |
+| 63 | Qty Fulfilled / Dispatched (case units) | Total fulfilled / dispatched quantity, in units (the header keeps its old name). |
+| 64 | Qty Fulfilled / Dispatched (in units) | Total fulfilled / dispatched quantity in units. |
 | 65 | Distinct Sku - GRN | Number of SKUs with a GRN quantity above 0. |
-| 66 | Qty GRN (in units) | Total GRN quantity. Same value as GRN Qty (not multiplied by case size). |
+| 66 | Qty GRN (in units) | Total GRN quantity. Same value as GRN Qty. |
 | 67 | Short Fulfilled Quantity (SKU) | Distinct SKUs approved minus distinct SKUs fulfilled. |
 | 68 | Short Fulfilled Quantity (Units) | Approved units minus fulfilled units. |
 | 69 | Short GRN Quantity (SKU) | Distinct SKUs fulfilled minus distinct SKUs with a GRN quantity. |
@@ -1068,6 +1126,30 @@ Replenishment Order-wise report columns. They appear in this order in both JSON 
 | 97 | Proof of GRN | GRN copy file URL. |
 | 98 | Has Proof of Dispatch | "True" if a proof of dispatch is attached. |
 | 99 | Proof of Dispatch | Proof of dispatch file URL. |
+| 100 | Dispatched vs GRN Qty | Fulfilled minus GRN units, over the order's lines that have a GRN quantity. Only once GRN is done (`grn_entered` / `grn_mismatch`), otherwise empty. |
+| 101 | Dispatched vs GRN % | GRN / fulfilled units over the same lines, as a percent. Only once GRN is done. |
+| 102 | GRN Date | Date the GRN was entered in FilFlo. |
+| 103 | GRN Time | Time the GRN was entered in FilFlo. |
+| 104 | Delivered Marked Date | Date the order was marked Delivered in FilFlo (or, if GRN was entered first, the GRN date). |
+| 105 | Delivered Marked Time | Time the order was marked Delivered in FilFlo. Use this for dispatch-to-delivery hours. |
+| 106 | RTO Initiated Date | Date the order was moved to RTO initiated. |
+| 107 | RTO Initiated Time | Time the order was moved to RTO initiated. |
+| 108 | RTO Received Date | Date the RTO came back to the warehouse (the date entered, or when it was marked received). |
+| 109 | RTO Received Time | Time the RTO was marked received. `00:00:00` when only a date was entered. |
+| 110 | RTO Reason | Return info entered when the order was moved to RTO initiated. |
+| 111 | Unfulfilled Date | Date the order was marked unfulfilled. |
+| 112 | Unfulfilled Time | Time the order was marked unfulfilled. |
+| 113 | Unfulfilled Reason | Reason entered when the order was marked unfulfilled. |
+| 114 | Parent PO Number | For a shortfall follow-up order (PO number containing `__SHORT__`), the original PO number. Empty for other orders. |
+| 115 | Last Updated Date | Date the order last changed in FilFlo. |
+| 116 | Last Updated Time | Time the order last changed in FilFlo. |
+
+### Order milestone columns
+
+The last 17 columns of both reports (SKU-wise 98-114, Order-wise 100-116) are not in the page download. Order-level values repeat on every line of the order in the SKU-wise report; there, Dispatched vs GRN is for the line.
+
+- Times are IST.
+- Each time comes from the order's own field, or, for older orders saved before that field existed, from the order's status history. A column is empty when neither has it (e.g. older orders that went straight from in transit to GRN have no Delivered Marked time).
 
 ## RTO Column Dictionary
 
