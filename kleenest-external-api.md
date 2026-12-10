@@ -92,7 +92,7 @@ Requires scope: `replenishment_sku_report`
 | `page` | optional | Page number, from 1. Default `1`. |
 | `page_size` | optional | Orders per page, 1 to 100. Default `100`. |
 | `format` | optional | `json` (default) or `csv`. |
-| `include` | optional | `status_history` (JSON only): adds `status_history`, every status change of each order on the page, keyed by PO Number. See [Status history](#status-history). |
+| `include` | optional | `status_history` (JSON only): adds `status_history`, a list with one entry per order on the page (`po_number`, `order_id`, `history`). See [Status history](#status-history). |
 
 #### Example — JSON
 
@@ -231,16 +231,20 @@ curl -H "X-API-Key: $KLEENEST_API_KEY" \
 
 #### Status history
 
-With `include=status_history` (JSON only), the response also has `status_history`: every status change of each order on the page, keyed by PO Number. Times are IST.
+With `include=status_history` (JSON only), the response also has `status_history`: a list with one entry per order on the page, with its PO number, FilFlo order id and every status change. Times are IST.
 
 ```json
-"status_history": {
-  "4100123456": [
-    { "from": null, "to": "open", "at": "2026-10-02 11:42:10", "source": "integration", "note": null },
-    { "from": "in_transit", "to": "delivered", "at": "2026-10-05 16:49:16", "source": "manual", "note": null },
-    { "from": "delivered", "to": "grn_entered", "at": "2026-10-07 12:04:22", "source": "csv", "note": null }
-  ]
-}
+"status_history": [
+  {
+    "po_number": "4100123456",
+    "order_id": "6a1f2c3d4e5f60718293a4b5",
+    "history": [
+      { "from": null, "to": "open", "at": "2026-10-02 11:42:10", "source": "integration", "note": null },
+      { "from": "in_transit", "to": "delivered", "at": "2026-10-05 16:49:16", "source": "manual", "note": null },
+      { "from": "delivered", "to": "grn_entered", "at": "2026-10-07 12:04:22", "source": "csv", "note": null }
+    ]
+  }
+]
 ```
 
 `source` says how the change was made (`manual`, `csv`, `integration`, `bulk`, `system`, ...). `note` holds the reason entered with the change, if any (e.g. the return info when an order is moved to RTO initiated). Orders created before status history was recorded have a shorter history.
